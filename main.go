@@ -1,58 +1,57 @@
-// get_public.go - клиент запрашивает у relay свой публичный адрес
+// client.go
 package main
 
 import (
-	"context"
 	"fmt"
-	"log"
-
-	"github.com/libp2p/go-libp2p"
-	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/libp2p/go-libp2p/core/peerstore"
-	"github.com/multiformats/go-multiaddr"
+	"net"
+	"os"
+	"time"
 )
 
-const publicIPProtocol = "/publicIPProtocol/1.0.0"
-
 func main() {
-	// Адрес relay на VPS
-	relayAddr := "/ip4/178.72.155.3/tcp/4001/p2p/12D3KooWLZktjcnZ9Njexgq1iJy321YxxyvqL5F3LAs7ysguB18b"
-
-	// Создаем хост
-	h, err := libp2p.New(
-		libp2p.ListenAddrStrings("/ip4/0.0.0.0/tcp/0"),
-		libp2p.EnableRelay(),
-	)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer h.Close()
-
-	// Подключаемся к relay
-	relayMA, _ := multiaddr.NewMultiaddr(relayAddr)
-	relayInfo, _ := peer.AddrInfoFromP2pAddr(relayMA)
-
-	h.Peerstore().AddAddrs(relayInfo.ID, relayInfo.Addrs, peerstore.PermanentAddrTTL)
-
-	ctx := context.Background()
-	if err := h.Connect(ctx, *relayInfo); err != nil {
-		log.Fatal(err)
+	if len(os.Args) < 2 {
+		fmt.Println("Usage: client <id>")
+		return
 	}
 
-	// Отправляем запрос relay на получение нашего публичного адреса
-	stream, err := h.NewStream(ctx, relayInfo.ID, publicIPProtocol)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer stream.Close()
+	id := os.Args[1]
 
-	// Relay вернет наш публичный адрес
+	serverAddr, _ := net.ResolveUDPAddr("udp", "178.72.155.3:9999")
+	localAddr, _ := net.ResolveUDPAddr("udp", ":0")
+
+	conn, _ := net.ListenUDP("udp", localAddr)
+	defer conn.Close()
+
+	// Регистрация на сервере
+	conn.WriteToUDP([]byte(id), serverAddr)
+
 	buf := make([]byte, 1024)
-	n, err := stream.Read(buf)
-	if err != nil {
-		log.Fatal(err)
+
+	// Получаем адрес второго клиента
+	n, _, _ := conn.ReadFromUDP(buf)
+	peerAddrStr := string(buf[:n])
+
+	fmt.Println("Peer address:", peerAddrStr)
+
+	peerAddr, _ := net.ResolveUDPAddr("udp", peerAddrStr)
+
+	// Параллельно слушаем
+	go func() {
+		for {
+			n, addr, _ := conn.ReadFromUDP(buf)
+			fmt.Println("Received from", addr, ":", string(buf[:n]))
+		}
+	}()
+
+	// Hole punching — отправляем пакеты
+	for i := 0; i < 10; i++ {
+		conn.WriteToUDP([]byte("ping"), peerAddr)
+		time.Sleep(1 * time.Second)
 	}
 
-	publicAddr := string(buf[:n])
-	fmt.Printf("\nMy public address: %s\n", publicAddr)
+	// После "пробивания" — обычный чат
+	for {
+		conn.WriteToUDP([]byte("hello from "+id), peerAddr)
+		time.Sleep(2 * time.Second)
+	}
 }
